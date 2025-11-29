@@ -4,7 +4,7 @@ Notes on the creation of Boku
 # Stratego
 Notes on the creation of Stratego
 
-## Docker container to compile Ocaml to WebAssembly
+## Docker container to compile OCaml to WebAssembly
 Create the container.
 ```
 sudo docker build -t emscripten-ocaml .
@@ -29,7 +29,7 @@ If this code was helpful to you, please cite this repository.
 
 ```
 @misc{boku,
-  title={Boku in Ocaml},
+  title={Boku in OCaml},
   author={Eric C. Joyce},
   year={2025},
   publisher={Github},
