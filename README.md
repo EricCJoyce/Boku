@@ -1,13 +1,10 @@
 # Boku
 Notes on the creation of Boku
 
-# Stratego
-Notes on the creation of Stratego
-
 ## Docker container to compile OCaml to WebAssembly
 Create the container.
 ```
-sudo docker build -t emscripten-ocaml .
+sudo docker build -t ocaml-wasm .
 ```
 
 Confirm its existence.
@@ -17,7 +14,7 @@ sudo docker images
 
 Kill the container.
 ```
-sudo docker image rm emscripten-ocaml
+sudo docker image rm ocaml-wasm
 ```
 
 ## Zobrist hash generator
