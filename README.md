@@ -1,4 +1,4 @@
-# Boku
+# [B&#333;ku](https://www.ericjoycefilm.com/wastesoftime/boardgames/boku/)
 Notes on the creation of Boku
 
 ## Docker container to compile OCaml to WebAssembly
