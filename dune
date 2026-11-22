@@ -1,0 +1,7 @@
+(executable
+ (name gamelogic)
+ (modules gamestate gamelogic)
+ (modes wasm)
+ (libraries js_of_ocaml)
+ (wasm_of_ocaml
+  (flags (:standard --effects=cps))))

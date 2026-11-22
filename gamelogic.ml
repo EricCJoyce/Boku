@@ -1,7 +1,9 @@
 (* Persistent Boku state and JavaScript-facing WebAssembly entry points. *)
 
 (*
+
 sudo docker run --rm -v "$(pwd)":/home/opam/project ocaml-wasm opam exec -- dune build --profile release gamelogic.bc.wasm.js
+
 *)
 
 open Js_of_ocaml
@@ -9,10 +11,21 @@ open Js_of_ocaml
 let gs = Gamestate.create ()
 let move_buffer = ref [||]
 
+(* Invalidate the cached legal moves. *)
+let invalidate_moves () =
+	move_buffer := [||]
+
+(* Retrieve the placement and capture components of a legal move. *)
+let move_placement_client i =
+	fst ((!move_buffer).(i))
+
+let move_capture_client i =
+	snd ((!move_buffer).(i))
+
 let side_to_move_client () = Gamestate.player gs                    (* In {1, 2}. *)
-let is_purple_client i = Gamestate.is_purple i gs                   (* In {0, 1}. *)
-let is_blue_client i = Gamestate.is_blue i gs                       (* In {0, 1}. *)
-let is_empty_client i = Gamestate.is_empty i gs                     (* In {0, 1}. *)
+let is_purple_client i = if Gamestate.is_purple i gs then 1 else 0  (* In {0, 1}. *)
+let is_blue_client i = if Gamestate.is_blue i gs then 1 else 0      (* In {0, 1}. *)
+let is_empty_client i = if Gamestate.is_empty i gs then 1 else 0    (* In {0, 1}. *)
 let prohibited_client () = Gamestate.prohibited gs                  (* In [0, 80) U {255}. *)
 
 (* Regenerate the move buffer and return the number of legal moves. *)
@@ -34,14 +47,18 @@ let make_move_client placement capture =
 let is_terminal () =
 	match Gamestate.game_result gs with
 	| Gamestate.Ongoing -> false
-	| _ -> true;
+	| _ -> true
 
-let is_win () = Gamestate.game_result gs                            (* In {0=Ongoing, 1=Purple, 2=Blue, 3=Draw} *)
+let is_win () =                                                     (* In {0=Ongoing, 1=Purple, 2=Blue, 3=Draw} *)
+	match Gamestate.game_result gs with
+	| Gamestate.Ongoing -> 0
+	| Gamestate.Victory player -> player
+	| Gamestate.Draw -> 3
 
 (* Draw the current game state to the JavaScript console. *)
 let draw () =
 	let encoded = Gamestate.encode_game_state gs in
-	ignore (Js.Unsafe.fun_call (Js.Unsafe.variable "printBokuState") [| Js.Unsafe.inject (Js.bytestring (Bytes.to_string encoded)) |])
+	ignore (Js.Unsafe.fun_call (Js.Unsafe.pure_js_expr "globalThis.printBokuState") [| Js.Unsafe.inject (Js.bytestring (Bytes.to_string encoded)) |])
 
 (* Literal names are intentional: the JS ABI keeps the familiar _client suffix. *)
 let () =
