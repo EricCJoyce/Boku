@@ -22,9 +22,10 @@ USER opam
 WORKDIR /home/opam
 
 #  Update the online repository and install the OCaml toolchain.
-RUN opam repository set-url default https://opam.ocaml.org \
+RUN wasm-opt --version \
+    && opam repository set-url default https://opam.ocaml.org \
     && opam update -y \
-    && opam install -y \
+    && opam install -y --no-depexts \
        dune.3.24.2 \
        js_of_ocaml.6.5.0 \
        wasm_of_ocaml-compiler.6.5.0
