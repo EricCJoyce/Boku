@@ -66,15 +66,15 @@ let draw () =
 
 (* Literal names are intentional: the JS ABI keeps the familiar _client suffix. *)
 let () =
-	Js.export "side_to_move_client" side_to_move_client;
-	Js.export "is_purple_client" is_purple_client;
-	Js.export "is_blue_client" is_blue_client;
-	Js.export "is_empty_client" is_empty_client;
-	Js.export "prohibited_client" prohibited_client;
-	Js.export "get_moves_client" get_moves_client;
-	Js.export "move_placement_client" move_placement_client;
-	Js.export "move_capture_client" move_capture_client;
-	Js.export "make_move_client" make_move_client;
-	Js.export "is_terminal" is_terminal;
-	Js.export "is_win" is_win;
-	Js.export "draw" draw
+	Js.export "side_to_move_client" (Js.wrap_callback side_to_move_client);
+	Js.export "is_purple_client" (Js.wrap_callback is_purple_client);
+	Js.export "is_blue_client" (Js.wrap_callback is_blue_client);
+	Js.export "is_empty_client" (Js.wrap_callback is_empty_client);
+	Js.export "prohibited_client" (Js.wrap_callback prohibited_client);
+	Js.export "get_moves_client" (Js.wrap_callback get_moves_client);
+	Js.export "move_placement_client" (Js.wrap_callback move_placement_client);
+	Js.export "move_capture_client" (Js.wrap_callback move_capture_client);
+	Js.export "make_move_client" (Js.wrap_callback make_move_client);
+	Js.export "is_terminal" (Js.wrap_callback is_terminal);
+	Js.export "is_win" (Js.wrap_callback is_win);
+	Js.export "draw" (Js.wrap_callback draw)
