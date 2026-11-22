@@ -4,6 +4,10 @@
 
 sudo docker run --rm -v "$(pwd)":/home/opam/project ocaml-wasm opam exec -- dune build --profile release gamelogic.bc.wasm.js
 
+sudo chown -R $(id -u):$(id -g) .
+
+chmod -R u+rwX,go+rX .
+
 *)
 
 open Js_of_ocaml
