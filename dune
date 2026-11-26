@@ -1,7 +1,22 @@
+(library
+ (name boku_core)
+ (wrapped false)
+ (modules gamestate features))
+
 (executable
  (name gamelogic)
- (modules gamestate gamelogic)
+ (modules gamelogic)
  (modes wasm)
- (libraries js_of_ocaml)
+ (libraries boku_core js_of_ocaml)
  (wasm_of_ocaml
   (flags (:standard --effects=cps))))
+
+(test
+ (name features_test)
+ (modules features_test)
+ (libraries boku_core))
+
+(executable
+ (name boku_cli)
+ (modules boku_cli)
+ (libraries boku_core))
