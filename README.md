@@ -21,6 +21,23 @@ sudo docker image rm ocaml-wasm
 
 ## Client-facing game logic module
 
+![Game Logic Schema](Game_Logic_Schema.png)
+
+The **game-logic module** maintains the current state of the actual game (rather than hypothetical states that appear during planning). Because we compile with `wasm_of_ocaml`, control over memory management is taken away from us.
+The following functions are exported directly to JavaScript:
+- `side_to_move_client();` returns `_PURPLE_TO_MOVE` or `_BLUE_TO_MOVE`.
+- `is_purple_client(0 <= int < 80);` returns {0, 1} indicating whether the given index belongs to purple.
+- `is_blue_client(0 <= int < 80);` returns {0, 1} indicating whether the given index belongs to blue.
+- `is_empty_client(0 <= int < 80);` returns {0, 1} indicating whether the given index is unoccupied.
+- `prohibited_client(0 <= int < 80);` returns {0, 1} indicating whether the given index is currently prohibited.
+- `get_moves_client();`
+- `move_placement_client();`
+- `move_capture_client();`
+- `make_move_client();`
+- `is_terminal();`
+- `is_win();`
+- `draw();`
+
 ## Citation
 If this code was helpful to you, please cite this repository.
 
