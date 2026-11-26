@@ -29,7 +29,7 @@ The following functions are exported directly to JavaScript:
 - `is_purple_client(0 <= int < 80);` returns {0, 1} indicating whether the given index belongs to purple.
 - `is_blue_client(0 <= int < 80);` returns {0, 1} indicating whether the given index belongs to blue.
 - `is_empty_client(0 <= int < 80);` returns {0, 1} indicating whether the given index is unoccupied.
-- `prohibited_client(0 <= int < 80);` returns {0, 1} indicating whether the given index is currently prohibited.
+- `prohibited_client();` returns [0, 80) U {255}, indicating which index is currently prohibited or 255 if there is no prohibition.
 - `get_moves_client();`
 - `move_placement_client();`
 - `move_capture_client();`
