@@ -38,6 +38,10 @@ The following functions are exported directly to JavaScript:
 - `is_win();`
 - `draw();`
 
+```
+bash ./compile_gamelogic.sh
+```
+
 ## Citation
 If this code was helpful to you, please cite this repository.
 
