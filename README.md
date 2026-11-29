@@ -25,6 +25,8 @@ sudo docker image rm ocaml-wasm
 
 The **game-logic module** maintains the current state of the actual game (rather than hypothetical states that appear during planning). Because we compile with `wasm_of_ocaml`, control over memory management is taken away from us.
 The following functions are exported directly to JavaScript:
+- `load_state();`
+- `get_state();`
 - `side_to_move_client();` returns `_PURPLE_TO_MOVE` or `_BLUE_TO_MOVE`.
 - `is_purple_client(0 <= int < 80);` returns {0, 1} indicating whether the given index belongs to purple.
 - `is_blue_client(0 <= int < 80);` returns {0, 1} indicating whether the given index belongs to blue.
@@ -33,7 +35,11 @@ The following functions are exported directly to JavaScript:
 - `get_moves_client();`
 - `move_placement_client();`
 - `move_capture_client();`
+- `move_score_client();`
+- `move_quiet_client();`
 - `make_move_client();`
+- `make_null_move_client();`
+- `get_features_client();`
 - `is_terminal();`
 - `is_win();`
 - `draw();`
