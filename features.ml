@@ -42,7 +42,7 @@ let interpret gs friendly =
 	let mark plane i = input.(110 * plane + locations.(i)) <- 1.0 in
 	let prohibited = Gamestate.prohibited gs in
 
-	(* Occupancy, prohibition, and the fixed valid-cell mask. *)
+	(* Occupancy, prohibition, and fixed playable-board mask. *)
 	for i = 0 to 79 do
 		let stone = Gamestate.cell i gs in
 		if stone = friendly then mark 0 i

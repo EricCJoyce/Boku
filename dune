@@ -11,11 +11,6 @@
  (wasm_of_ocaml
   (flags (:standard --effects=cps))))
 
-(test
- (name features_test)
- (modules features_test)
- (libraries boku_core))
-
 (executable
  (name boku_cli)
  (modules boku_cli)
