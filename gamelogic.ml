@@ -15,7 +15,7 @@ open Js_of_ocaml
 (* Construct a game state and its private move buffer. *)
 let create () =
 	let gs = Gamestate.create () in
-	let move_buffer = ref [||] in
+	let move_buffer : Gamestate.scored_move array ref = ref [||] in
 
 	(* Invalidate the cached legal moves. *)
 	let invalidate_moves () =
@@ -29,10 +29,17 @@ let create () =
 
 	(* Retrieve the placement and capture components of a legal move. *)
 	let move_placement_client i =
-		fst ((!move_buffer).(i)) in
+		fst ((!move_buffer).(i).move) in
 
 	let move_capture_client i =
-		snd ((!move_buffer).(i)) in
+		snd ((!move_buffer).(i).move) in
+
+	(* Retrieve the tactical ordering score and quietness of a legal move. *)
+	let move_score_client i =
+		(!move_buffer).(i).score in
+
+	let move_quiet_client i =
+		if (!move_buffer).(i).quiet then 1 else 0 in
 
 	let side_to_move_client () = Gamestate.player gs in             (* In {1, 2}. *)
 	                                                                (* In {0, 1}. *)
@@ -104,6 +111,8 @@ let create () =
 			"get_moves_client", Js.Unsafe.inject (Js.wrap_callback get_moves_client);
 			"move_placement_client", Js.Unsafe.inject (Js.wrap_callback move_placement_client);
 			"move_capture_client", Js.Unsafe.inject (Js.wrap_callback move_capture_client);
+			"move_score_client", Js.Unsafe.inject (Js.wrap_callback move_score_client);
+			"move_quiet_client", Js.Unsafe.inject (Js.wrap_callback move_quiet_client);
 			"make_move_client", Js.Unsafe.inject (Js.wrap_callback make_move_client);
 			"make_null_move_client", Js.Unsafe.inject (Js.wrap_callback make_null_move_client);
 			"get_features_client", Js.Unsafe.inject (Js.wrap_callback get_features_client);

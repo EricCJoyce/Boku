@@ -12,25 +12,9 @@ let locations =
 		let y = 10 - r in
 		10 * y + x)
 
-(* The six directions and the three axes of Boku's board. *)
+(* The six directions of Boku's board. *)
 let directions =
 	[Gamestate.l; Gamestate.r; Gamestate.ul; Gamestate.ur; Gamestate.dl; Gamestate.dr]
-
-let axes =
-	[(Gamestate.l, Gamestate.r); (Gamestate.ul, Gamestate.dr); (Gamestate.ur, Gamestate.dl)]
-
-(* Count consecutive stones immediately beyond cell i in one direction. *)
-let rec count gs stone direction i =
-	let j = direction i in
-	if j <> Gamestate.no_cell && Gamestate.cell j gs = stone then
-		1 + count gs stone direction j
-	else 0
-
-(* Would placing stone at the empty cell i complete a line of five? *)
-let winning_placement gs stone i =
-	List.exists
-		(fun (a, b) -> count gs stone a i + count gs stone b i >= 4)
-		axes
 
 (* Interpret a position from the specified player's perspective. *)
 let interpret gs friendly =
@@ -42,8 +26,7 @@ let interpret gs friendly =
 	let mark plane i = input.(110 * plane + locations.(i)) <- 1.0 in
 	let prohibited = Gamestate.prohibited gs in
 
-	(* Occupancy, prohibition, and fixed playable-board mask. *)
-	for i = 0 to 79 do
+	for i = 0 to 79 do                                              (* Occupancy, prohibition, and fixed playable-board mask. *)
 		let stone = Gamestate.cell i gs in
 		if stone = friendly then mark 0 i
 		else if stone = opponent then mark 1 i;
@@ -51,8 +34,8 @@ let interpret gs friendly =
 		mark 5 i
 	done;
 
-	(* Look for an empty, friendly, friendly, opponent capture pattern,
-	   or the same pattern with colors reversed. Ignore turn and prohibition. *)
+	(* Look for an empty, friendly, friendly, opponent capture pattern, or the same pattern with colors reversed.
+	   Ignore turn and prohibition. *)
 	let inspect_capture i direction =
 		let a = direction i in
 		if a <> Gamestate.no_cell then begin
@@ -80,8 +63,8 @@ let interpret gs friendly =
 	for i = 0 to 79 do
 		if Gamestate.is_empty i gs then begin
 			List.iter (inspect_capture i) directions;
-			if winning_placement gs friendly i then mark 6 i;
-			if winning_placement gs opponent i then mark 7 i
+			if Gamestate.winning_placement gs friendly i then mark 6 i;
+			if Gamestate.winning_placement gs opponent i then mark 7 i
 		end
 	done;
 

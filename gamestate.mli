@@ -2,6 +2,13 @@
 type t
 type move = int * int
 
+type scored_move =
+	{
+		move : move;
+		score : int;
+		quiet : bool;
+	}
+
 (* Game outcomes. *)
 type game_result =
 	| Ongoing
@@ -40,7 +47,8 @@ val r : int -> int
 val row : int -> int
 
 (* Generate legal placements and capture choices. *)
-val generate_moves : t -> move list
+val generate_legal_moves : t -> move list
+val generate_moves : t -> scored_move list
 
 (* Apply a legal move to the game state. *)
 val make_move : move -> t -> unit
@@ -48,7 +56,8 @@ val make_move : move -> t -> unit
 (* Apply a null move to the game state. *)
 val make_null_move : t -> unit
 
-(* Win testing. *)
+(* Win testing; winning_placement ignores turn and prohibition. *)
+val winning_placement : t -> int -> int -> bool
 val five_at : int -> t -> bool
 val has_five : int -> t -> bool
 val game_result : t -> game_result

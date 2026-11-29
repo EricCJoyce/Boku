@@ -7,6 +7,13 @@ type t =                                                            (* Continuou
 
 type move = int * int                                               (* Placement and capture, if applicable. *)
 
+type scored_move =
+	{
+		move : move;
+		score : int;
+		quiet : bool;
+	}
+
 type game_result =                                                  (* Game is either ongoing, a win for one of the players, or a draw. *)
 	| Ongoing
 	| Victory of int
@@ -68,6 +75,7 @@ let cell i gs =
 	get_u8 gs i
 
 let player gs = get_u8 gs off_player
+
 let prohibited gs = get_u8 gs off_prohibited
 
 (* Return a copy of the encoded game state. *)
@@ -87,7 +95,7 @@ let decode_game_state encoding gs =
 	let f = Char.code (Bytes.get encoding off_prohibited) in
 	if p <> purple && p <> blue then                                (* Do not admit any values for player that are outside the set {purple, blue}. *)
 		invalid_arg "Gamestate: invalid encoding player";
-		                                                            (* Do not admit nonsensical values for the prohibited index. *)
+                                                                    (* Do not admit nonsensical values for the prohibited index. *)
 	if f <> no_cell && (f >= cell_count || Char.code (Bytes.get encoding f) <> empty) then
 		invalid_arg "Gamestate: invalid encoding prohibition";
 	Bytes.blit encoding 0 gs.data 0 state_size                      (* Copy the buffer's contents to the game state. *)
@@ -202,9 +210,9 @@ let capture_targets i gs =
 			let b = direction a in                                  (* "b" is "direction" applied to "a". *)
 			if b <> no_cell then begin                              (* If "b" does not run off the board... *)
 				let c = direction b in                              (* "c" is "direction" applied to "b". *)
-				                                                    (* If "c" does not run off the board and the pattern holds:
-				                                                       empty, enemy, enemy, player
-				                                                         i      a      b      c *)
+                                                                    (* If "c" does not run off the board and the pattern holds:
+                                                                       empty, enemy, enemy, player
+                                                                         i      a      b      c *)
 				if c <> no_cell && get_u8 gs a = enemy && get_u8 gs b = enemy && get_u8 gs c = player then begin
                                                                     (* If "a" is not a member of "targets", prepend "a" to "targets". *)
 					if not (List.mem a !targets) then targets := a :: !targets;
@@ -218,7 +226,7 @@ let capture_targets i gs =
 	List.rev !targets                                               (* Reverse "targets". *)
 
 (* Generate legal placements and their optional capture choices. *)
-let generate_moves gs =
+let generate_legal_moves gs =
 	let prohibited = get_u8 gs off_prohibited in
 	let moves = ref [] in                                           (* "moves" is an initially empty list. *)
 	for i = 0 to cell_count - 1 do                                  (* For every index on the board... *)
@@ -256,7 +264,7 @@ let make_move (placement, capture) gs =
 	let player = get_u8 gs off_player in
 	let opponent = if player = purple then blue else purple in
 
-	set_u8 gs placement player;                                     (* Place the stone. *)
+	set_u8 gs placement player;                                     (* Claim the tile. *)
 	if capture <> no_cell then                                      (* Apply the capture, if capture applies. *)
 		set_u8 gs capture empty;
 	set_u8 gs off_prohibited capture;                               (* Update the prohibited index. *)
@@ -301,11 +309,184 @@ let has_five player gs =
 	in
 	scan 0
 
+(* Return whether any legal placement exists, without generating or scoring moves. *)
+let has_legal_move gs =
+	let forbidden = prohibited gs in
+	let rec scan i =
+		i < cell_count &&
+		((i <> forbidden && get_u8 gs i = empty) || scan (i + 1))
+	in
+	scan 0
+
 (* Return the outcome of the game. *)
 let game_result gs =
 	if has_five purple gs then Victory purple
 	else if has_five blue gs then Victory blue
-	else
-		match generate_moves gs with
-		| [] -> Draw
-		| _ -> Ongoing
+	else if has_legal_move gs then Ongoing
+	else Draw
+
+(* Tactical move assessment ************************************************************************)
+
+(* Cache the six neighbors of every cell; opposite directions differ in bit 0. *)
+let neighbors =
+	Array.map (fun direction -> Array.init cell_count direction)
+		[| l; r; ul; dr; ur; dl |]
+
+(* Count consecutive stones using the cached geometry. *)
+let rec run gs stone direction i =
+	let j = neighbors.(direction).(i) in
+	if j <> no_cell && get_u8 gs j = stone then
+		1 + run gs stone direction j
+	else 0
+
+(* Does placing a stone here complete five? Ignore turn and prohibition. *)
+let winning_placement gs stone i =
+	check_cell i;
+	get_u8 gs i = empty &&
+	(run gs stone 0 i + run gs stone 1 i >= 4 ||
+	 run gs stone 2 i + run gs stone 3 i >= 4 ||
+	 run gs stone 4 i + run gs stone 5 i >= 4)
+
+(* Count contiguous stones adjoining a cell, across all three axes. *)
+let line_support gs stone i =
+	let total = ref 0 in
+	for direction = 0 to 5 do
+		total := !total + run gs stone direction i
+	done;
+	!total
+
+(* Is this stone part of an exposed pair? Ignore turn and prohibition. *)
+let vulnerable gs stone i =
+	let enemy = if stone = purple then blue else purple in
+	let rec examine direction =
+		if direction = 6 then false
+		else begin
+			let a = neighbors.(direction).(i) in
+			let b = neighbors.(direction lxor 1).(i) in
+			if a = no_cell || b = no_cell || get_u8 gs a <> stone then
+				examine (direction + 1)
+			else begin
+				let c = neighbors.(direction).(a) in
+				if c = no_cell then examine (direction + 1)
+				else
+					let sb = get_u8 gs b in
+					let sc = get_u8 gs c in
+					(sb = empty && sc = enemy) ||
+					(sb = enemy && sc = empty) || examine (direction + 1)
+			end
+		end
+	in
+	get_u8 gs i = stone && examine 0
+
+(* A changed cell can affect only five-cell winning windows and four-cell capture patterns containing that cell.
+   Cache a conservative local region. *)
+let affected =
+	Array.init cell_count (fun i ->
+		let marked = Array.make cell_count false in
+		marked.(i) <- true;
+		for direction = 0 to 5 do
+			let j = ref i in
+			for _step = 1 to 4 do
+				if !j <> no_cell then begin
+					j := neighbors.(direction).(!j);
+					if !j <> no_cell then marked.(!j) <- true
+				end
+			done
+		done;
+		marked)
+
+let affected_cells =
+	Array.map (fun marked ->
+		let cells = ref [] in
+		for i = cell_count - 1 downto 0 do
+			if marked.(i) then cells := i :: !cells
+		done;
+		!cells) affected
+
+(* Distance from the nearer of the two central cells, in board steps. *)
+let centrality =
+	let distance = Array.make cell_count cell_count in
+	let queue = Queue.create () in
+	List.iter (fun i -> distance.(i) <- 0; Queue.add i queue) [39; 40];
+	while not (Queue.is_empty queue) do
+		let i = Queue.take queue in
+		for direction = 0 to 5 do
+			let j = neighbors.(direction).(i) in
+			if j <> no_cell && distance.(j) = cell_count then begin
+				distance.(j) <- distance.(i) + 1;
+				Queue.add j queue
+			end
+		done
+	done;
+	Array.map (fun d -> max 0 (5 - d)) distance
+
+(* Generate and annotate legal moves without changing the supplied game state. *)
+let generate_moves gs =
+	let moves = generate_legal_moves gs in
+	let friendly = player gs in
+	let enemy = if friendly = purple then blue else purple in
+                                                                    (* The current prohibition expires before either side's next opportunity to play.
+                                                                       Baseline threats are therefore structural winning placements. *)
+	let friendly_wins = Array.init cell_count (winning_placement gs friendly) in
+	let enemy_wins = Array.init cell_count (winning_placement gs enemy) in
+	let friendly_vulnerable = Array.init cell_count (vulnerable gs friendly) in
+	let count_flags flags =
+		Array.fold_left (fun n flag -> if flag then n + 1 else n) 0 flags in
+	let friendly_count = count_flags friendly_wins in
+	let enemy_count = count_flags enemy_wins in
+                                                                    (* Only board occupancy is changed in this private scratch.
+                                                                       All tactical tests take explicit colors and apply the new prohibition explicitly. *)
+	let scratch = { data = Bytes.copy gs.data } in
+	let assess ((placement, capture) as move) =
+		let wins = friendly_wins.(placement) in
+		let support = line_support gs friendly placement in
+		let interruption = line_support gs enemy placement +
+			(if capture = no_cell then 0 else line_support gs enemy capture) in
+
+		set_u8 scratch placement friendly;
+		if capture <> no_cell then set_u8 scratch capture empty;
+
+		let friendly_after = ref friendly_count in
+		let enemy_after = ref enemy_count in
+		let new_threats = ref 0 in
+		let new_vulnerabilities = ref 0 in
+
+		let examine i =
+			let fw = winning_placement scratch friendly i in
+                                                                    (* The opponent cannot play in the newly captured cell. *)
+			let ew = i <> capture && winning_placement scratch enemy i in
+			if fw <> friendly_wins.(i) then begin
+				if fw then begin incr friendly_after; incr new_threats end
+				else decr friendly_after
+			end;
+			if ew <> enemy_wins.(i) then begin
+				if ew then incr enemy_after else decr enemy_after
+			end;
+			if not friendly_vulnerable.(i) && vulnerable scratch friendly i then
+				incr new_vulnerabilities
+		in
+		List.iter examine affected_cells.(placement);
+		if capture <> no_cell then
+			List.iter (fun i -> if not affected.(placement).(i) then examine i)
+				affected_cells.(capture);
+                                                                    (* Restore only the private scratch, never the caller's game state. *)
+		set_u8 scratch placement empty;
+		if capture <> no_cell then set_u8 scratch capture enemy;
+
+		let defends = enemy_count > 0 && !enemy_after = 0 in
+		let threatens = !new_threats > 0 in
+		let threat_score =
+			if not threatens then 0
+			else if !friendly_after >= 2 then 5000
+			else 2000 in
+		let captures = capture <> no_cell in
+		let score =
+			(if wins then 100000 else 0) +
+			(if defends then 10000 else 0) + threat_score +
+			(if captures then 1000 else 0) +
+			10 * support + 10 * interruption - 20 * !new_vulnerabilities +
+			centrality.(placement) in
+		let quiet = not (wins || defends || threatens || captures) in
+		{ move; score; quiet }
+	in
+	List.map assess moves

@@ -80,7 +80,7 @@ let handle line =
 	| ["moves"] ->
 		let moves =
 			match Gamestate.game_result !gs with
-			| Gamestate.Ongoing -> Gamestate.generate_moves !gs
+			| Gamestate.Ongoing -> Gamestate.generate_legal_moves !gs
 			| _ -> []
 		in
 		let entries =
