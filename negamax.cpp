@@ -362,7 +362,7 @@ unsigned char negamaxMovesBuffer[4 + _NEGAMAX_MOVE_ARENA_CAPACITY * _NEGAMAX_MOV
                                                                     //  Zero means an unused slot, including before the first search.
 unsigned char killerMovesTableBuffer[_KILLER_MOVE_PER_PLY * _KILLER_MOVE_MAX_DEPTH];
 
-unsigned char historyTableBuffer[2 * _BOARD_SIZE];                  //  160 bytes: [Purple placements 0..79, Blue placements 0..79].
+unsigned char historyTableBuffer[2 * _NONE];                        //  160 bytes: [Purple placements 0..79, Blue placements 0..79].
 
 static unsigned char killerRoot[_GAMESTATE_BYTE_SIZE];              //  Clear killers for a new root, not for iterative deepening.
 static bool killerRootValid = false;
@@ -1922,7 +1922,7 @@ unsigned long long hash(unsigned char* hashInputBuffer)
     unsigned long long h = 0ULL;
     unsigned int i;
 
-    for(i = 0; i < _BOARD_SIZE; i++)                                //  Hash the board.
+    for(i = 0; i < _NONE; i++)                                      //  Hash the board.
       {
         if(hashInputBuffer[i] == _PURPLE_TILE)
           h ^= zobristKey(P_A1 + i);
@@ -1950,7 +1950,7 @@ unsigned char killerLookup(unsigned char ply, unsigned char index)
   {
     unsigned int offset;
 
-    if(index >= _BOARD_SIZE || ply >= _KILLER_MOVE_MAX_DEPTH)
+    if(index >= _NONE || ply >= _KILLER_MOVE_MAX_DEPTH)
       return KILLER_NOT_FOUND;
 
     offset = ply * _KILLER_MOVE_PER_PLY;
@@ -1969,7 +1969,7 @@ void killerAdd(unsigned char ply, unsigned char index)
   {
     unsigned int offset;
 
-    if(index >= _BOARD_SIZE || ply >= _KILLER_MOVE_MAX_DEPTH)
+    if(index >= _NONE || ply >= _KILLER_MOVE_MAX_DEPTH)
       return;
 
     offset = ply * _KILLER_MOVE_PER_PLY;
@@ -1992,7 +1992,7 @@ signed int historyLookup(unsigned char toMove, unsigned char index)
   {
     unsigned int offset;
 
-    if(toMove < _PURPLE_TO_MOVE || toMove > _BLUE_TO_MOVE || index >= _BOARD_SIZE)
+    if(toMove < _PURPLE_TO_MOVE || toMove > _BLUE_TO_MOVE || index >= _NONE)
       return 0;
 
     offset = (toMove - 1) * _NONE + index;
