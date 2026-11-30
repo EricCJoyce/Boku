@@ -58,6 +58,7 @@ val make_null_move : t -> unit
 
 (* Win testing; winning_placement ignores turn and prohibition. *)
 val winning_placement : t -> int -> int -> bool
+val opponent_has_winning_placement : t -> bool
 val five_at : int -> t -> bool
 val has_five : int -> t -> bool
 val game_result : t -> game_result

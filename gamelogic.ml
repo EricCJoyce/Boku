@@ -78,6 +78,10 @@ let create () =
 		| Gamestate.Victory player -> player
 		| Gamestate.Draw -> 3 in
 
+	(* Search-only threat test: current prohibition expires on a pass. *)
+	let is_side_to_move_in_check_client () =
+		if Gamestate.opponent_has_winning_placement gs then 1 else 0 in
+
 	(* Retrieve an independent encoding of the current game state. *)
 	let get_state () =
 		Js.bytestring (Bytes.to_string (Gamestate.encode_game_state gs)) in
@@ -116,6 +120,7 @@ let create () =
 			"make_move_client", Js.Unsafe.inject (Js.wrap_callback make_move_client);
 			"make_null_move_client", Js.Unsafe.inject (Js.wrap_callback make_null_move_client);
 			"get_features_client", Js.Unsafe.inject (Js.wrap_callback get_features_client);
+			"is_side_to_move_in_check_client", Js.Unsafe.inject (Js.wrap_callback is_side_to_move_in_check_client);
 			"is_terminal", Js.Unsafe.inject (Js.wrap_callback is_terminal);
 			"is_win", Js.Unsafe.inject (Js.wrap_callback is_win);
 			"draw", Js.Unsafe.inject (Js.wrap_callback draw);

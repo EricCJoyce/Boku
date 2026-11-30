@@ -347,6 +347,14 @@ let winning_placement gs stone i =
 	 run gs stone 2 i + run gs stone 3 i >= 4 ||
 	 run gs stone 4 i + run gs stone 5 i >= 4)
 
+(* Would the opponent have a winning placement if we passed?
+   The current prohibition would expire. Read only: do not disturb the game or move buffer. *)
+let opponent_has_winning_placement gs =
+	let enemy = if player gs = purple then blue else purple in
+	let rec examine i =
+		i < cell_count && (winning_placement gs enemy i || examine (i + 1)) in
+	examine 0
+
 (* Count contiguous stones adjoining a cell, across all three axes. *)
 let line_support gs stone i =
 	let total = ref 0 in
