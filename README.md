@@ -18,6 +18,44 @@ sudo docker image rm ocaml-wasm
 ```
 
 ## Zobrist hash generator
+This executable (not a WebAssembly module) lives on the server back-end. Compile using GCC. Call it when the page loads to generate a random Zobrist hash for every game.
+```
+gcc -Wall zgenerate.c -lm -o zgenerate
+```
+
+## Opening-book Zobrist hasher
+Unlike the in-game hasher, this one is *not* randomly generated for each session.
+
+This executable (not a WebAssembly module) lives on the server back-end. Compile using GCC. Call it from the PHP lookup script.
+```
+g++ -std=c++11 -Wall hash.cpp -lm -o hash
+```
+
+For example:
+```
+./hash 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 255
+```
+
+should produce
+```
+????
+```
+
+To look this position up in the opening book, call:
+```
+./lookup ???? 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 255
+```
+
+which produces, for example,
+```
+SUCCESS,??,255
+```
+
+
+
+
+
+
 
 ## Client-facing game logic module
 
