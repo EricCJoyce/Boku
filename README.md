@@ -57,7 +57,7 @@ SUCCESS,30,255
 
 
 
-## Client-facing game logic module
+## Game logic module
 
 ![Game Logic Schema](Game_Logic_Schema.png)
 
