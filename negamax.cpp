@@ -22,7 +22,7 @@ sudo docker run --rm -v $(pwd):/src -u $(id -u):$(id -g) --mount type=bind,sourc
 #define _BLUE_TO_MOVE                            2                  /* Copied from gamestate.ml. */
 
 #define _MAX_PLY                                 6                  /* Deepest possible depth. */
-#define _QUIESCENCE_MAX_PLY                      4                  /* Maximum extension for quiescence search. */
+#define _QUIESCENCE_MAX_PLY                      1                  /* Maximum extension for quiescence search. */
 
 #define _PARAMETER_ARRAY_SIZE                   12                  /* Number of bytes needed to store search parameters. */
 
@@ -710,7 +710,7 @@ void initSearch(void)
 
     root.originalAlpha = -std::numeric_limits<float>::infinity();   //  Initialize root's originalAlpha.
     root.alpha = -std::numeric_limits<float>::infinity();           //  Initialize root's alpha.
-    root.beta = std::numeric_limits<float>::infinity();             //  Initialize root's beta.
+    root.beta = 1.0f;                                               //  Initialize root's beta.
     root.value = -std::numeric_limits<float>::infinity();           //  Initialize root's value.
 
     root.zhash = 0L;                                                //  Initialize root's zhash.
@@ -923,7 +923,7 @@ void enterNode_step(unsigned int gsIndex, NegamaxNode* node)
       return;
 
     //////////////////////////////////////////////////////////////////  Check whether the side to move is in check.
-    if(node->depth <= 0)                                            //  (BOKU's equivalent of check would be if the opponent could win immediately after a pass.)
+    if(node->depth <= 0 || node->depth >= 3)                        //  (BOKU's equivalent of check would be if the opponent could win immediately after a pass.)
       {
         if(isSideToMoveInCheck())
           NN_SET_FLAG(node, NN_FLAG_IN_CHECK);

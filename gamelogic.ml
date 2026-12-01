@@ -48,6 +48,7 @@ let create () =
 	let is_blue_client i = if Gamestate.is_blue i gs then 1 else 0 in
 	                                                                (* In {0, 1}. *)
 	let is_empty_client i = if Gamestate.is_empty i gs then 1 else 0 in
+
 	let prohibited_client () = Gamestate.prohibited gs in           (* In [0, 80) U {255}. *)
 
 	(* Regenerate the move buffer and return the number of legal moves. *)
@@ -66,13 +67,13 @@ let create () =
 		Gamestate.make_move (placement, capture) gs;
 		invalidate_moves () in
 
-	let is_terminal () =
+	let is_terminal_client () =
 		match Gamestate.game_result gs with
 		| Gamestate.Ongoing -> false
 		| _ -> true in
 
 	(* In {0=Ongoing, 1=Purple, 2=Blue, 3=Draw} *)
-	let is_win () =
+	let is_win_client () =
 		match Gamestate.game_result gs with
 		| Gamestate.Ongoing -> 0
 		| Gamestate.Victory player -> player
@@ -121,8 +122,8 @@ let create () =
 			"make_null_move_client", Js.Unsafe.inject (Js.wrap_callback make_null_move_client);
 			"get_features_client", Js.Unsafe.inject (Js.wrap_callback get_features_client);
 			"is_side_to_move_in_check_client", Js.Unsafe.inject (Js.wrap_callback is_side_to_move_in_check_client);
-			"is_terminal", Js.Unsafe.inject (Js.wrap_callback is_terminal);
-			"is_win", Js.Unsafe.inject (Js.wrap_callback is_win);
+			"is_terminal_client", Js.Unsafe.inject (Js.wrap_callback is_terminal_client);
+			"is_win_client", Js.Unsafe.inject (Js.wrap_callback is_win_client);
 			"draw", Js.Unsafe.inject (Js.wrap_callback draw);
 		|]
 
