@@ -2,6 +2,8 @@ const STATUS_UNSEARCHED = 0;                                        //  Branch o
 const STATUS_BOOK_LOOKUP = 1;                                       //  Call to back-end book-lookup is currently out.
 const STATUS_SEARCHING = 2;                                         //  This branch has been pushed/initialized as root, and negamax is in some state.
 const STATUS_DONE_SEARCH = 3;                                       //  No Negamax search is active for this branch; 'depth' is the last completed depth.
+const STATUS_FAILED_SEARCH = 4;                                     //  Do not retry a failed search on this branch; retain the last completed result.
+const STATUS_NO_MOVE = 5;                                           //  No verified legal move is available (e.g. a terminal position).
 
 const NEGAMAX_STATUS_IDLE           = 0x00;                         //  (See C++ code) No search running. Awaiting instructions.
 const NEGAMAX_STATUS_RUNNING        = 0x01;                         //  (See C++ code) Search running.
@@ -15,6 +17,10 @@ const NEGAMAX_CTRL_STOP_REQUESTED   = 0x01;                         //  (See C++
 const NEGAMAX_CTRL_HARD_ABORT       = 0x02;                         //  (See C++ code) Set this byte in commandFlags to request that the present search abort.
 const NEGAMAX_CTRL_STOP_TIME        = 0x04;                         //  (See C++ code) Request that the present search stop because its time budget has expired.
 
+                                                                    //  Per-frame search limits. One pulse preserves the original scheduling behavior.
+const _NEGAMAX_HEARTBEAT_BUDGET_MS = 0.5;                           //  Soft time allowance for additional search pulses (milliseconds).
+const _NEGAMAX_HEARTBEAT_MAX_PULSES = 4;                            //  Up to four pulses per frame; set to 1 to disable batching.
+
 /* A.I. Player class for BOKU. */
 class Player
   {
@@ -24,7 +30,7 @@ class Player
     constructor()
       {
         this.team = 'Blue';                                         //  In {'Purple', 'Blue'}. Default to Blue.
-        this.currentPly = 1;                                        //  The depth to which the A.I. should search ON THE CURRENT ITERATION.
+        this.currentPly = 1;                                        //  Target depth of the current iterative-deepening round.
         this.maxPly = 1;                                            //  Maximum depth to which this A.I. should search.
 
         this.searchId = 0;                                          //  Monotonic persistent branch/search identifier.
@@ -42,8 +48,7 @@ class Player
 
         this.evalWeightsBuffer = null;                              //  ByteArray: Buffer for network weights.
 
-        //this.evaluationOutputRepetitionEncOffset = null;            //  (Offset into Module memory.)
-        //this.evaluationOutputRepetitionEncBuffer = null;            //  ByteArray: Output buffer for repetition-detection encodings.
+
 
         //////////////////////////////////////////////////////////////  The negamax engine.
         this.negamaxEngine = null;                                  //  WebAssembly Module containing the negamax search engine.
@@ -90,18 +95,6 @@ class Player
         this.negamaxStatisticsOffset = null;                        //  (Offset into Module memory.)
         this.negamaxStatisticsBuffer = null;                        //  ByteArray representation of statistics collected during search.
 
-        //////////////////////////////////////////////////////////////  Repetition tracker.
-        //this.repetitionHistoryOffset = null;                        //  (Offset into Module memory.)
-        //this.repetitionHistoryBuffer = null;                        //  ByteArray representation of the repetition-tracker table.
-
-        //this.repetitionPathOffset = null;                           //  (Offset into Module memory.)
-        //this.repetitionPathBuffer = null;                           //  ByteArray representation of the repetition-path buffer.
-
-        //this.answerRepetitionStateOffset = null;                    //  (Offset into Module memory.)
-        //this.answerRepetitionStateBuffer = null;                    //  ByteArray: receiving buffer for special game-state encoding.
-
-        //this.repetitionHistoryView = null;
-
         //////////////////////////////////////////////////////////////  Fetch, instantiate, and connect the Evaluation Module.
         fetch('obj/wasm/eval.wasm', {headers: {'Content-Type': 'application/wasm'} })
         .then(response => response.arrayBuffer())
@@ -124,9 +117,8 @@ class Player
                 this.evalInputBuffer = new Float32Array(this.evaluationEngine.instance.exports.memory.buffer, this.evaluationEngine.instance.exports.getInputBuffer(), 880);
                                                                     //  Byte array for network weights.
                 this.evalWeightsBuffer = new Uint8Array(this.evaluationEngine.instance.exports.memory.buffer, this.evaluationEngine.instance.exports.getWeightsBuffer(), this.evaluationEngine.instance.exports.weightsBufferSize());
-                                                                    //  Assign offset to repetition-detection's output buffer.
-                //this.evaluationOutputRepetitionEncOffset = this.evaluationEngine.instance.exports.getOutputRepetitionStateBuffer();
-                //this.evaluationOutputRepetitionEncBuffer = new Uint8Array(this.evaluationEngine.instance.exports.memory.buffer, this.evaluationOutputRepetitionEncOffset, _REPETITION_STATE_BYTE_SIZE);
+
+
 
                 elementsLoaded++;                                   //  Check evaluationEngine off our list.
 
@@ -173,30 +165,37 @@ class Player
                                  }.bind(this),
                                _copyQuery2EvalMoveInput: function()
                                  {
-                                                                    //  Apply the move stored in negamaxEngine's move query buffer
-                                                                    //  to planningEngine's internal game state.
-                                   //this.planningEngine.make_move_client(this.negamaxQueryMoveBuffer[0], this.negamaxQueryMoveBuffer[1]);
-                                                                    //  DELIBERATELY MADE A NO-OP.
+                                                                    //  DELIBERATELY MADE A NO-OP:
+                                                                    //  _makeMove applies both bytes directly from negamaxQueryMoveBuffer.
                                    return;
                                  }.bind(this),
                                _copyEvalOutput2AnswerGSBuffer: function()
                                  {
                                    const state = this.planningEngine.get_state();
-                                   var i;                           //  Copy evaluationEngine's output buffer contents
+                                   if(typeof state != 'string' || state.length != _GAMESTATE_BYTE_SIZE)
+                                     throw new Error('Lunch Meat: invalid planning game-state size.');
+                                   var i;                           //  Copy planningEngine's output state
                                                                     //  to negamaxEngine's answer-gamestate buffer.
                                    for(i = 0; i < _GAMESTATE_BYTE_SIZE; i++)
-                                     this.negamaxAnswerGameStateBuffer[i] = state.charCodeAt(i);
+                                     {
+                                       const byte = state.charCodeAt(i);
+                                       if(byte > 255)
+                                         throw new Error('Lunch Meat: invalid planning game-state byte.');
+                                       this.negamaxAnswerGameStateBuffer[i] = byte;
+                                     }
                                    return;
                                  }.bind(this),
                                _copyEvalOutput2AnswerMovesBuffer: function(len)
                                  {
                                    var i, j;
 
+                                   if(!Number.isInteger(len) || len < 0 || len > _MAX_MOVES)
+                                     throw new Error('Lunch Meat: invalid move count.');
                                    const view = new DataView(this.negamaxAnswerMovesBuffer.buffer,
                                                              this.negamaxAnswerMovesBuffer.byteOffset,
                                                              this.negamaxAnswerMovesBuffer.byteLength);
 
-                                   const size = _MOVE_BYTE_SIZE + 5;//  Copy evaluationEngine's output
+                                   const size = _MOVE_BYTE_SIZE + 5;//  Copy planningEngine's output
                                    for(i = 0; i < len; i++)         //  to negamaxEngine's answer-moves buffer.
                                      {
                                        const placement = this.planningEngine.move_placement_client(i);
@@ -204,6 +203,9 @@ class Player
                                        const score = this.planningEngine.move_score_client(i);
                                        const quiet = this.planningEngine.move_quiet_client(i);
 
+                                       if(!this.validMoveEncoding(placement, capture) || !Number.isInteger(score) ||
+                                          score < -2147483648 || score > 2147483647)
+                                         throw new Error('Lunch Meat: invalid scored move from the planning module.');
                                        j = i * size;
 
                                        this.negamaxAnswerMovesBuffer[j] = placement;
@@ -213,19 +215,6 @@ class Player
                                      }
                                    return;
                                  }.bind(this),
-                               //_copyEvalRepetitionOutput2AnswerRepetitionBuffer: function()
-                               //  {
-                               //                                     //  Copy the FIDE-compliant repetition-detection encoding
-                               //                                     //  from evaluationEngine's encoding output buffer
-                               //    var i;                           //  to   negamaxEngine's    repetition-detection encoding input buffer.
-                               //    for(i = 0; i < _REPETITION_STATE_BYTE_SIZE; i++)
-                               //      this.answerRepetitionStateBuffer[i] = this.evaluationOutputRepetitionEncBuffer[i];
-                               //    return;
-                               //  }.bind(this),
-                               //_sideToMove: function()              //  Returns unsigned char.
-                               //  {
-                               //    return this.evaluationEngine.instance.exports.sideToMove_eval();
-                               //  }.bind(this),
                                _isTerminal: function()              //  Returns bool.
                                  {
                                    return this.planningEngine.is_terminal_client();
@@ -234,14 +223,9 @@ class Player
                                  {
                                    return this.planningEngine.is_side_to_move_in_check_client();
                                  }.bind(this),
-                               _makeMove: function(claim, capture)
+                               _makeMove: function()
                                  {
                                    this.planningEngine.make_move_client(this.negamaxQueryMoveBuffer[0], this.negamaxQueryMoveBuffer[1]);
-                                   return;
-                                 }.bind(this),
-                               _makeNullMove: function()
-                                 {
-                                   this.planningEngine.make_null_move_client();
                                    return;
                                  }.bind(this),
                                _evaluate: function()                //  Returns float.
@@ -258,20 +242,14 @@ class Player
                                    this.evalInputBuffer.set(features);
                                                                     //  Run the forward pass and return the evaluation to negamax.
                                    const score = this.evaluationEngine.instance.exports.evaluate_eval();
+                                   if(!Number.isFinite(score))
+                                     return NaN;                    //  Let Negamax reject a nonfinite neural evaluation.
                                    return Math.max(-0.999999, Math.min(0.999999, score));
                                  }.bind(this),
                                _getMoves: function()                //  Returns unsigned int.
                                  {
                                    return this.planningEngine.get_moves_client();
                                  }.bind(this)
-                               //_repetitionState: function()
-                               //  {
-                               //    this.evaluationEngine.instance.exports.repetitionState_eval();
-                               //  }.bind(this),
-                               //_historyVerdict: function(ctr)       //  Returns unsigned char.
-                               //  {
-                               //    return this.evaluationEngine.instance.exports.historyVerdict_eval(ctr);
-                               //  }.bind(this)
                              }
                       })
                     .then(instance =>
@@ -330,21 +308,6 @@ class Player
                                                                     //  This is a working buffer that holds negamax statistics.
                         this.negamaxStatisticsOffset = this.negamaxEngine.instance.exports.getStatisticsBuffer();
                         this.negamaxStatisticsBuffer = new Uint8Array(this.negamaxEngine.instance.exports.memory.buffer, this.negamaxStatisticsOffset, _STATS_BUFFER_SIZE);
-                                                                    //  Assign offset to auxiliary buffer.
-                                                                    //  This is a working buffer that holds specially encoded states for repetition testing.
-                        //this.repetitionHistoryOffset = this.negamaxEngine.instance.exports.getRepetitionHistoryBuffer();
-                        //this.repetitionHistoryBuffer = new Uint8Array(this.negamaxEngine.instance.exports.memory.buffer, this.repetitionHistoryOffset, 4 + _REPETITION_HISTORY_CAPACITY * _REPETITION_STATE_BYTE_SIZE);
-                                                                    //  4-byte window into "repetitionHistoryBuffer", starting at 0.
-                        //this.repetitionHistoryView = new DataView(this.repetitionHistoryBuffer.buffer, this.repetitionHistoryBuffer.byteOffset, 4);
-                                                                    //  Assign offset to auxiliary buffer.
-                                                                    //  This is a working buffer that holds paths for repetition testing.
-                        //this.repetitionPathOffset = this.negamaxEngine.instance.exports.getRepetitionPathBuffer();
-                        //this.repetitionPathBuffer = new Uint8Array(this.negamaxEngine.instance.exports.memory.buffer, this.repetitionPathOffset, _REPETITION_PATH_HEADER_SIZE + (_REPETITION_PATH_PREFIX_CAPACITY + _NEGAMAX_NODE_STACK_CAPACITY) * _REPETITION_STATE_BYTE_SIZE);
-                                                                    //  Assign offset to auxiliary buffer.
-                                                                    //  This buffer receives game state encodings for repetition testing.
-                        //this.answerRepetitionStateOffset = this.negamaxEngine.instance.exports.getAnswerRepetitionStateBuffer();
-                        //this.answerRepetitionStateBuffer = new Uint8Array(this.negamaxEngine.instance.exports.memory.buffer, this.answerRepetitionStateOffset, _REPETITION_STATE_BYTE_SIZE);
-
                         this.TranspositionTableBuffer[0] = 1;       //  Set "generation byte" to 1.
 
                         elementsLoaded++;                           //  Check negaMaxEngine off our list.
@@ -419,7 +382,7 @@ class Player
     /* Called on every frame, except while animating, as long as the game is not over. */
     step()
       {
-        if(this.evaluationEngine == null || this.negamaxEngine == null)
+        if(this.planningEngine == null || this.evaluationEngine == null || this.negamaxEngine == null)
           return;
 
         if(CurrentTurn == this.team)
@@ -434,7 +397,6 @@ class Player
     stepMyTurn()
       {
         var branch;
-        var status;
                                                                     //  Pondering branches describe possible positions after the opponent moves.
                                                                     //  As soon as the opponent has actually moved, retain only the branch matching
                                                                     //  the real position.
@@ -458,20 +420,15 @@ class Player
               break;
 
             case STATUS_SEARCHING:
-              status = this.pulseSearch(0);
-                                                                    //  A future clock strategist may ask Negamax to stop because time has expired.
-                                                                    //  In that case, use the last COMPLETED iterative-deepening result.
-              if(status == NEGAMAX_STATUS_STOP_TIME)
-                {
-                  if(this.hasUsableMove(branch))
-                    this.playBestMove(branch);
-                  else
-                    console.error('Lunch Meat: time stop occurred before any usable move was completed.');
-                }
+              this.pulseSearch(0);
+                                                                    //  On interruption or failure, use the last COMPLETED iteration,
+                                                                    //  or a legal fallback if no iteration has been completed.
+              if(branch.status == STATUS_FAILED_SEARCH)
+                this.playBestMove(branch);
               break;
 
             case STATUS_DONE_SEARCH:
-              if(branch.bookHit || branch.score >= 1.0 || branch.depth >= this.maxPly)
+              if(branch.bookHit || branch.depth >= this.maxPly)
                 this.playBestMove(branch);
               else
                 {
@@ -479,6 +436,13 @@ class Player
                   this.initializeSearch(0, this.currentPly);
                 }
               break;
+
+            case STATUS_FAILED_SEARCH:
+              this.playBestMove(branch);
+              break;
+
+            case STATUS_NO_MOVE:
+              break;                                                //  No legal action. Leave adjudication to the game logic.
 
             default:
               console.error('Lunch Meat: unknown branch status on AI turn: ' + branch.status);
@@ -531,6 +495,11 @@ class Player
                 this.advancePonderingBranch();
               break;
 
+            case STATUS_FAILED_SEARCH:
+            case STATUS_NO_MOVE:
+              this.advancePonderingBranch();                        //  No further search on this branch.
+              break;
+
             default:
               console.error('Lunch Meat: unknown branch status while pondering: ' + branch.status);
               this.advancePonderingBranch();
@@ -581,56 +550,81 @@ class Player
         status = this.negamaxEngine.instance.exports.getStatus();
         activeIndex = this.findActiveBranchIndex();
 
-        if(status == NEGAMAX_STATUS_DONE)
-          {
-            if(activeIndex >= 0)
-              this.harvestCompletedSearch(activeIndex);
-            else
-              {
-                console.warn('Lunch Meat: Negamax is DONE but its search ID matches no retained branch.');
-                this.collectNodes(-1);
-              }
-            return;
-          }
-
         if(status == NEGAMAX_STATUS_RUNNING)
           {
-            this.negamaxEngine.instance.exports.setControlFlag(NEGAMAX_CTRL_STOP_REQUESTED);
-            this.negamaxEngine.instance.exports.negamax();
-            status = this.negamaxEngine.instance.exports.getStatus();
+            try
+              {
+                this.negamaxEngine.instance.exports.setControlFlag(NEGAMAX_CTRL_STOP_REQUESTED);
+                this.negamaxEngine.instance.exports.negamax();
+                status = this.negamaxEngine.instance.exports.getStatus();
+              }
+            catch(error)
+              {
+                console.error('Lunch Meat: error while stopping obsolete search.', error);
+                status = NEGAMAX_STATUS_ERROR;
+              }
           }
 
-        if(status == NEGAMAX_STATUS_STOP_REQUESTED ||
-           status == NEGAMAX_STATUS_STOP_TIME      ||
-           status == NEGAMAX_STATUS_ABORTED        ||
-           status == NEGAMAX_STATUS_ERROR)
+        if(status == NEGAMAX_STATUS_DONE && activeIndex >= 0 &&
+           this.branches[activeIndex].status == STATUS_SEARCHING)
+          this.harvestCompletedSearch(activeIndex);                 //  Harvest only ONCE, if not already harvested.
+        else
           {
             this.collectNodes(activeIndex);
             if(activeIndex >= 0 && this.branches[activeIndex].status == STATUS_SEARCHING)
-              this.branches[activeIndex].status = STATUS_DONE_SEARCH;
+              {                                                     //  An intentional stop during pondering is not a failed search.
+                if(status == NEGAMAX_STATUS_STOP_REQUESTED)
+                  this.branches[activeIndex].status = STATUS_DONE_SEARCH;
+                else
+                  this.branches[activeIndex].status = STATUS_FAILED_SEARCH;
+              }
           }
-        else if(status != NEGAMAX_STATUS_IDLE && status != NEGAMAX_STATUS_DONE)
-          console.error('Lunch Meat: unexpected Negamax status while stopping obsolete search: ' + status);
 
         return;
       }
 
-    /* Pulse exactly one active Negamax search once.
-       Terminal statuses are never pulsed again. */
+    /* Advance one active Negamax search, within the per-frame pulse and time limits.
+       Terminal statuses are never pulsed again.
+       Reaching a frame limit merely yields to the renderer; it does NOT stop the search or discard its DFS stack. */
     pulseSearch(branchIndex)
       {
         var status;
-        var activeIndex;
+        var branch;
+        var pulses, deadline;
+
+        branch = this.branches[branchIndex];
+        if(this.findActiveBranchIndex() != branchIndex)
+          {
+            console.error('Lunch Meat: active Negamax search ID does not match its branch.');
+            this.stopObsoleteSearch();
+            branch.status = STATUS_FAILED_SEARCH;
+            return NEGAMAX_STATUS_ERROR;
+          }
 
         status = this.negamaxEngine.instance.exports.getStatus();
 
         if(status == NEGAMAX_STATUS_RUNNING)
           {
-            this.negamaxEngine.instance.exports.negamax();
-            status = this.negamaxEngine.instance.exports.getStatus();
+            try
+              {
+                pulses = 0;
+                                                                    //  With a single-pulse limit, do not even query the clock.
+                deadline = (_NEGAMAX_HEARTBEAT_MAX_PULSES > 1) ? performance.now() + _NEGAMAX_HEARTBEAT_BUDGET_MS : 0;
+                do
+                  {
+                    this.negamaxEngine.instance.exports.negamax();
+                    status = this.negamaxEngine.instance.exports.getStatus();
+                    pulses++;
+                  }
+                                                                    //  Check time BETWEEN pulses; an individual pulse cannot be interrupted.
+                while(status == NEGAMAX_STATUS_RUNNING && pulses < _NEGAMAX_HEARTBEAT_MAX_PULSES && performance.now() < deadline);
+              }
+            catch(error)
+              {
+                console.error('Lunch Meat: Negamax pulse failed.', error);
+                status = NEGAMAX_STATUS_ERROR;
+              }
           }
-
-        activeIndex = this.findActiveBranchIndex();
 
         switch(status)
           {
@@ -638,32 +632,23 @@ class Player
               break;
 
             case NEGAMAX_STATUS_DONE:
-              if(activeIndex >= 0)
-                this.harvestCompletedSearch(activeIndex);
-              else
-                {
-                  console.error('Lunch Meat: completed Negamax result has no matching branch ID.');
-                  this.collectNodes(-1);
-                }
+              this.harvestCompletedSearch(branchIndex);
               break;
 
             case NEGAMAX_STATUS_STOP_REQUESTED:
             case NEGAMAX_STATUS_STOP_TIME:
             case NEGAMAX_STATUS_ABORTED:
             case NEGAMAX_STATUS_ERROR:
-              this.collectNodes(activeIndex);
-              if(activeIndex >= 0 && this.branches[activeIndex].status == STATUS_SEARCHING)
-                this.branches[activeIndex].status = STATUS_DONE_SEARCH;
-              break;
-
-            case NEGAMAX_STATUS_IDLE:
-              console.error('Lunch Meat: branch is marked SEARCHING while Negamax is IDLE.');
-              if(branchIndex >= 0 && branchIndex < this.branches.length)
-                this.branches[branchIndex].status = STATUS_DONE_SEARCH;
+              if(status == NEGAMAX_STATUS_ERROR)
+                console.error('Lunch Meat: Negamax reported a search error.');
+              this.collectNodes(branchIndex);
+              branch.status = STATUS_FAILED_SEARCH;
               break;
 
             default:
-              console.error('Lunch Meat: unknown Negamax status: ' + status);
+              console.error('Lunch Meat: unexpected Negamax status during search: ' + status);
+              this.collectNodes(branchIndex);
+              branch.status = STATUS_FAILED_SEARCH;
               break;
           }
 
@@ -678,18 +663,21 @@ class Player
         var depthAchieved;
         var targetDepth;
         var score;
+        var move, capture;
         var i;
 
         if(branchIndex < 0 || branchIndex >= this.branches.length)
           return false;
 
         branch = this.branches[branchIndex];
+        if(branch.status != STATUS_SEARCHING || this.negamaxEngine.instance.exports.getStatus() != NEGAMAX_STATUS_DONE)
+          return false;
 
         if(this.negamaxEngine.instance.exports.getSearchId() != branch.id)
           {
             console.error('Lunch Meat: refusing stale Negamax result (search ID mismatch).');
             this.collectNodes(-1);
-            branch.status = STATUS_DONE_SEARCH;
+            branch.status = STATUS_FAILED_SEARCH;
             return false;
           }
 
@@ -698,29 +686,38 @@ class Player
             {
               console.error('Lunch Meat: refusing stale Negamax result (root game-state mismatch).');
               this.collectNodes(branchIndex);
-              branch.status = STATUS_DONE_SEARCH;
+              branch.status = STATUS_FAILED_SEARCH;
               return false;
             }
 
         depthAchieved = this.negamaxEngine.instance.exports.finalDepthAchieved();
         targetDepth = this.negamaxEngine.instance.exports.getTargetDepth();
         score = this.negamaxEngine.instance.exports.finalScore();
+        move = this.negamaxOutputBuffer[_GAMESTATE_BYTE_SIZE + 1];  //  Boku encodes placement and capture separately.
+        capture = this.negamaxOutputBuffer[_GAMESTATE_BYTE_SIZE + 2];
 
         this.collectNodes(branchIndex);
 
-        if(depthAchieved != targetDepth)
+        if(depthAchieved < 1 || depthAchieved != targetDepth || targetDepth != branch.targetDepth || depthAchieved < branch.depth)
           {
-            console.error('Lunch Meat: completed search reports depth ' + depthAchieved + ' but target depth was ' + targetDepth + '.');
-            branch.status = STATUS_DONE_SEARCH;
+            console.error('Lunch Meat: unexpected completed search depth: ' + depthAchieved + ' (expected ' + branch.targetDepth + ').');
+            branch.status = STATUS_FAILED_SEARCH;
+            return false;
+          }
+
+        if(!Number.isFinite(score) || !this.isLegalMove(branch, move, capture))
+          {
+            console.error('Lunch Meat: refusing Negamax result with invalid score or illegal move.');
+            branch.status = STATUS_FAILED_SEARCH;
             return false;
           }
 
         this.printTTStats(depthAchieved);
-
-        for(i = 0; i < _MOVE_BYTE_SIZE; i++)
-          branch.bestMove[i] = this.negamaxOutputBuffer[_GAMESTATE_BYTE_SIZE + 1 + i];
-
-        branch.depth = Math.max(branch.depth, depthAchieved);
+                                                                    //  Only NOW commit the complete result. Never pair an older depth
+                                                                    //  with a newer move or score from a rejected iteration.
+        branch.bestMove[0] = move;
+        branch.bestMove[1] = capture;
+        branch.depth = depthAchieved;
         branch.score = score;
         branch.status = STATUS_DONE_SEARCH;
 
@@ -784,7 +781,8 @@ class Player
         var i;
 
         for(i = 0; i < this.branches.length; i++)
-          if(!this.branches[i].bookHit && this.branches[i].depth < this.maxPly)
+          if(!this.branches[i].bookHit && this.branches[i].depth < this.maxPly &&
+             this.branches[i].status != STATUS_FAILED_SEARCH && this.branches[i].status != STATUS_NO_MOVE)
             return false;
 
         return true;
@@ -801,8 +799,10 @@ class Player
 
         branch = {gamestate: new Uint8Array(_GAMESTATE_BYTE_SIZE),
                   id:        this.searchId++,
-                  bestMove:  [_NOTHING, _NO_CELL],
+                  bestMove:  [_NOTHING, _NO_CELL],                  //  Last completed result (or validated book move).
+                  legalMoves: null,                                 //  Lazily generated; the first legal move is our emergency fallback.
                   depth:     0,
+                  targetDepth: 0,                                   //  Depth requested for this branch's active iteration.
                   status:    STATUS_UNSEARCHED,
                   nodeCtr:   0,
                   bookHit:   false,
@@ -861,6 +861,7 @@ class Player
         this.negamaxEngine.instance.exports.resetNodesSearched();
                                                                     //  Increase transposition table generation (potentially rolling over).
         this.negamaxEngine.instance.exports.incTranspoTableGeneration();
+        this.negamaxEngine.instance.exports.ageHistoryTable();      //  Discount history accrued on earlier turns.
 
         return;
       }
@@ -871,7 +872,7 @@ class Player
     /* Attempt an opening-book lookup for a particular branch.
        The callback is tied to the immutable branch ID, never to mutable branchIterator.
        A stale response is simply ignored. */
-    lookup(branchIndex = this.branchIterator)
+    lookup(branchIndex=this.branchIterator)
       {
         var request;
         var branchId;
@@ -884,6 +885,12 @@ class Player
         if(this.branches[branchIndex].status != STATUS_UNSEARCHED)
           return;
 
+        if(this.legalMovesForBranch(this.branches[branchIndex]).length == 0)
+          {
+            this.branches[branchIndex].status = STATUS_NO_MOVE;
+            return;
+          }
+
         branchId = this.branches[branchIndex].id;
         params = 'sendRequest=lunchmeat';
         for(i = 0; i < _GAMESTATE_BYTE_SIZE; i++)
@@ -895,19 +902,20 @@ class Player
         request.open('POST', 'obj/sess/lookup.php', true);
         request.setRequestHeader('Content-Type', 'application/x-www-form-urlencoded');
         request.setRequestHeader('Cache-Control', 'no-cache');
+        request.timeout = 5000;                                     //  A slow/unavailable book server must not hold up search indefinitely.
 
         request.onreadystatechange = () =>
           {
             var index;
             var parse;
-            var j;
+            var move, capture;
 
             if(request.readyState != 4)
               return;
 
             index = this.findBranchById(branchId);
-            if(index < 0)                                           //  The branch was pruned while the request was out.
-              return;
+            if(index < 0 || this.branches[index].status != STATUS_BOOK_LOOKUP)
+              return;                                               //  The branch was pruned or the lookup is no longer pending.
 
             this.branches[index].status = STATUS_DONE_SEARCH;       //  Any lookup failure simply means: search normally.
 
@@ -918,21 +926,42 @@ class Player
             if(parse[0] != 'boku' || parse[1] != 'found')
               return;
 
-            parse = parse[2].split(',');
-            if(parse.length < _MOVE_BYTE_SIZE)
+            if(typeof parse[2] != 'string')
               {
-                console.warn('Lunch Meat: malformed opening-book move.');
+                console.warn('Lunch Meat: missing opening-book move.');
                 return;
               }
 
-            for(j = 0; j < _MOVE_BYTE_SIZE; j++)
-              this.branches[index].bestMove[j] = parseInt(parse[j]);
+            parse = parse[2].split(',');
+            if(parse.length < _MOVE_BYTE_SIZE)
+              {
+                console.warn('Lunch Meat: incomplete opening-book move.');
+                return;
+              }
+            move = /^[0-9]+$/.test(parse[0].trim()) ? Number(parse[0]) : _NOTHING;
+            capture = /^[0-9]+$/.test(parse[1].trim()) ? Number(parse[1]) : -1;
+            if(!this.isLegalMove(this.branches[index], move, capture))
+              {
+                console.warn('Lunch Meat: malformed or illegal opening-book move.');
+                return;                                             //  Treat it as a book miss.
+              }
+
+            this.branches[index].bestMove[0] = move;
+            this.branches[index].bestMove[1] = capture;
 
             this.branches[index].bookHit = true;
             this.branches[index].status = STATUS_DONE_SEARCH;
           };
 
-        request.send(params);
+        try
+          {
+            request.send(params);
+          }
+        catch(error)
+          {
+            console.warn('Lunch Meat: opening-book request failed.', error);
+            this.branches[branchIndex].status = STATUS_DONE_SEARCH;
+          }
         return;
       }
 
@@ -949,42 +978,37 @@ class Player
           return false;
 
         branch = this.branches[branchIndex];
+        if(this.legalMovesForBranch(branch).length == 0)
+          {
+            branch.status = STATUS_NO_MOVE;
+            return false;
+          }
         targetDepth = Math.max(1, Math.min(this.maxPly, targetDepth));
 
         for(i = 0; i < _GAMESTATE_BYTE_SIZE; i++)
           this.negamaxInputBuffer[i] = branch.gamestate[i];
 
-        this.branchIterator = branchIndex;
-        this.currentPly = targetDepth;
+        this.branchIterator = branchIndex;                          //  Do NOT change currentPly, the target of the entire pondering round.
+        branch.targetDepth = targetDepth;
 
-        this.negamaxEngine.instance.exports.unsetControlFlag(0xFF);
-        this.negamaxEngine.instance.exports.resetNodesSearched();
-        this.negamaxEngine.instance.exports.setSearchId(branch.id);
-        this.negamaxEngine.instance.exports.setTargetDepth(targetDepth);
-        //this.prepareRepetitionPathPrefix(branch);
-        this.negamaxEngine.instance.exports.initSearch();
+        try
+          {
+            this.negamaxEngine.instance.exports.unsetControlFlag(0xFF);
+            this.negamaxEngine.instance.exports.resetNodesSearched();
+            this.negamaxEngine.instance.exports.setSearchId(branch.id);
+            this.negamaxEngine.instance.exports.setTargetDepth(targetDepth);
+            this.negamaxEngine.instance.exports.initSearch();
+          }
+        catch(error)
+          {
+            console.error('Lunch Meat: could not initialize Negamax.', error);
+            branch.status = STATUS_FAILED_SEARCH;
+            return false;
+          }
 
         branch.status = STATUS_SEARCHING;
         return true;
       }
-
-    /*
-    prepareRepetitionPathPrefix(branch)
-      {
-        if(this.byteArrCmp(branch.gamestate, gameStateBuffer))
-          this.repetitionPathBuffer[0] = 0;
-        else
-          {
-            this.repetitionPathBuffer[0] = 1;
-
-            this.evaluationInputGameStateBuffer.set(gameStateBuffer);
-            this.evaluationEngine.instance.exports.repetitionState_eval();
-
-            this.repetitionPathBuffer.set(this.evaluationOutputRepetitionEncBuffer, _REPETITION_PATH_HEADER_SIZE);
-          }
-
-        return;
-      } */
 
     findActiveBranchIndex()
       {
@@ -1019,15 +1043,60 @@ class Player
         return -1;
       }
 
+    /* Verify the encoding before writing to a byte buffer, which would truncate out-of-range integers. */
+    validMoveEncoding(a, b)
+      {
+        return (Number.isInteger(a) && a >= 0 && a < _NOTHING &&
+                Number.isInteger(b) && (b == _NO_CELL || (b >= 0 && b < _NOTHING && b != a)));
+      }
+
+    /* Cache legal placement/capture pairs for this immutable branch.
+       Use the private OCaml planning instance, never the live game state. */
+    legalMovesForBranch(branch)
+      {
+        var len, i, a, b;
+        var moves = [];
+
+        if(branch.legalMoves != null)
+          return branch.legalMoves;
+
+        try
+          {
+            this.planningEngine.load_state(String.fromCharCode(...branch.gamestate));
+            if(!this.planningEngine.is_terminal_client())
+              {
+                len = this.planningEngine.get_moves_client();
+                if(!Number.isInteger(len) || len < 1 || len > _MAX_MOVES)
+                  throw new Error('Invalid legal-move count: ' + len);
+
+                for(i = 0; i < len; i++)
+                  {
+                    a = this.planningEngine.move_placement_client(i);
+                    b = this.planningEngine.move_capture_client(i);
+                    if(!this.validMoveEncoding(a, b))
+                      throw new Error('Invalid move from generator: ' + a + ', ' + b);
+                    moves.push([a, b]);
+                  }
+              }
+          }
+        catch(error)
+          {
+            console.error('Lunch Meat: could not obtain legal moves.', error);
+            moves = [];                                             //  Never trust a partial list.
+          }
+
+        branch.legalMoves = moves;
+        return moves;
+      }
+
+    isLegalMove(branch, a, b)
+      {
+        return (branch != null && this.validMoveEncoding(a, b) && this.legalMovesForBranch(branch).some(move => move[0] == a && move[1] == b));
+      }
+
     hasUsableMove(branch)
       {
-        if(branch == null || branch.bestMove == null)
-          return false;
-
-        const a = branch.bestMove[0];
-        const b = branch.bestMove[1];
-
-        return (Number.isInteger(a) && a >= 0 && a < _NOTHING && Number.isInteger(b) && (b == _NO_CELL || (b >= 0 && b < _NOTHING)));
+        return (branch != null && this.isLegalMove(branch, branch.bestMove[0], branch.bestMove[1]));
       }
 
     /* Compare two encoded game states byte-for-byte. */
@@ -1052,14 +1121,30 @@ class Player
 
     playBestMove(branch)
       {
-        if(!this.hasUsableMove(branch))
+        if(branch == null || !this.byteArrCmp(gameStateBuffer, branch.gamestate))
           {
-            console.error('Lunch Meat: refusing to play an unset best move.');
+            console.error('Lunch Meat: refusing a move for an obsolete position.');
             return;
           }
 
-        Select_A = branch.bestMove[0];
-        Select_B = branch.bestMove[1];
+        if(this.hasUsableMove(branch))
+          {
+            Select_A = branch.bestMove[0];
+            Select_B = branch.bestMove[1];
+          }
+        else
+          {                                                         //  Emergency fallback is independent of the completed result.
+            const moves = this.legalMovesForBranch(branch);
+            if(moves.length == 0)
+              {
+                branch.status = STATUS_NO_MOVE;
+                console.warn('Lunch Meat: no verified legal move available.');
+                return;
+              }
+            Select_A = moves[0][0];
+            Select_B = moves[0][1];
+            console.warn('Lunch Meat: playing legal fallback move ' + Select_A + ', ' + Select_B + '.');
+          }
 
         if(this.team == 'Blue')
           {
@@ -1091,60 +1176,13 @@ class Player
       {
         var i;
 
-        //this.evaluationInputGameStateBuffer.set(gameStateBuffer);   //  Canonicalize the position we are ABOUT TO LEAVE.
-        //this.evaluationEngine.instance.exports.repetitionState_eval();
-        gameEngine.make_move_client(a, b);                            //  Commit the actual move.
+        gameEngine.make_move_client(a, b);                          //  Commit the actual move.
 
         const encoded = gameEngine.get_state();
 
         for(i = 0; i < _GAMESTATE_BYTE_SIZE; i++)
           gameStateBuffer[i] = encoded.charCodeAt(i);
 
-        //if(gameEngine.instance.exports.repetitionBarrier_client())  //  Nothing before such an irreversible move can ever become the current position again.
-        //  this.clearRepetitionHistory();
-        //else
-        //  this.appendRepetitionHistory(this.evaluationOutputRepetitionEncBuffer);
-
         return;
       }
-
-    /**********************************************************************************************
-     Tracking Repeated States                                                                     */
-
-    /*
-    repetitionHistoryLength()
-      {
-        return this.repetitionHistoryView.getUint32(0, true);
-      } */
-
-    /*
-    setRepetitionHistoryLength(n)
-      {
-        this.repetitionHistoryView.setUint32(0, n, true);
-        return;
-      } */
-
-    /*
-    clearRepetitionHistory()
-      {
-        this.setRepetitionHistoryLength(0);
-        return;
-      } */
-
-    /*
-    appendRepetitionHistory(repetitionState)
-      {
-        const len = this.repetitionHistoryLength();
-
-        if(len >= _REPETITION_HISTORY_CAPACITY)
-          throw new Error("Repetition-history buffer overflow.");
-
-        if(repetitionState.length !== _REPETITION_STATE_BYTE_SIZE)
-          throw new Error("Invalid repetition-state size.");
-
-        const offset = 4 + len * _REPETITION_STATE_BYTE_SIZE;
-        this.repetitionHistoryBuffer.set(repetitionState, offset);
-        this.setRepetitionHistoryLength(len + 1);
-        return;
-      } */
   }
