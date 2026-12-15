@@ -1,6 +1,7 @@
 #ifndef __TRANSPOSITION_H
 #define __TRANSPOSITION_H
 
+#include <cmath>                                                    /* Needed for std::isfinite(). */
 #include <string.h>                                                 /* Needed for memcpy(). */
 
 #define _MOVE_BYTE_SIZE                2                            /* Number of bytes needed to store a Move structure. */
@@ -9,8 +10,13 @@
 #define _TRANSPO_RECORD_BYTE_SIZE     17                            /* Number of bytes needed to store a TranspoRecord object. */
 #define _TRANSPO_TABLE_SIZE       524288                            /* Number of TranspoRecords, each _TRANSPO_RECORD_BYTE_SIZE bytes.
                                                                        524,288 = 2^19.
-                                                                       1 + _TRANSPO_TABLE_SIZE * _TRANSPO_RECORD_BYTE_SIZE == 8 MB,
+                                                                       1 + _TRANSPO_TABLE_SIZE * _TRANSPO_RECORD_BYTE_SIZE is about 8.5 MiB,
                                                                        deemed sensible for Mobile/Tablets */
+#define _TRANSPO_BUCKET_SIZE           4                            /* Number of records in each bucket. */
+#define _TRANSPO_BUCKET_COUNT         (_TRANSPO_TABLE_SIZE / _TRANSPO_BUCKET_SIZE)
+static_assert(_TRANSPO_TABLE_SIZE % _TRANSPO_BUCKET_SIZE == 0, "Incomplete TT bucket.");
+static_assert(_TRANSPO_RECORD_BYTE_SIZE == 8 + _MOVE_BYTE_SIZE + 1 + 4 + 1 + 1, "Incorrect serialized TT record width.");
+
 #define _TRANSPO_AGE_THRESHOLD        40                            /* Old enough to be replaced. */
 
 #define NODE_TYPE_NONE                 0                            /* No entry. */
@@ -21,7 +27,7 @@
 /**************************************************************************************************
  Typedefs  */
 
-typedef struct TranspoRecordType                                    //  TOTAL: 17 = _TRANSPO_RECORD_BYTE_SIZE
+typedef struct TranspoRecordType                                    //  SERIALIZED TOTAL: 17 = _TRANSPO_RECORD_BYTE_SIZE
   {
     unsigned long long lock;                                        //  (8 bytes) A copy of the Zobrist hash to match against.
                                                                     //            (MUCH cheaper than storing the game state's bytes!)
@@ -43,6 +49,10 @@ bool fetchRecord(unsigned int, TranspoRecord*);
 unsigned char getGeneration(void);
 void incGeneration(void);
 unsigned int hashIndex(unsigned long long);
+unsigned int generationAge(unsigned char, unsigned char);
+bool probeTranspoRecord(unsigned int, unsigned long long, TranspoRecord*, unsigned int*);
+void invalidateTranspoRecord(unsigned int);
+void storeTranspoRecord(unsigned int, TranspoRecord*);
 void serializeTranspoRecord(TranspoRecord*, unsigned char*);
 void deserializeTranspoRecord(unsigned char*, TranspoRecord*);
 
@@ -50,7 +60,7 @@ void deserializeTranspoRecord(unsigned char*, TranspoRecord*);
  Globals  */
                                                                     //  8,912,897 bytes = 1 + 524,288 * 17.
                                                                     //  Global array containing the serialized transposition table:
-                                                                    //  Generation-Byte + sizeof(TranspoRecord) * size-of-table.
+                                                                    //  Generation-Byte + _TRANSPO_RECORD_BYTE_SIZE * _TRANSPO_TABLE_SIZE.
 unsigned char transpositionTableBuffer[1 + _TRANSPO_TABLE_SIZE * _TRANSPO_RECORD_BYTE_SIZE];
 
 /**************************************************************************************************
@@ -83,10 +93,10 @@ void incGeneration(void)
     return;
   }
 
-/* Return an index into the transposition table buffer. */
+/* Return the first record index of the bucket assigned to this hash. */
 unsigned int hashIndex(unsigned long long h)
   {
-    return h % _TRANSPO_TABLE_SIZE;
+    return (h % _TRANSPO_BUCKET_COUNT) * _TRANSPO_BUCKET_SIZE;
   }
 
 /* Encode the given TranspoRecord to the given byte array.
@@ -135,6 +145,122 @@ void deserializeTranspoRecord(unsigned char* buffer, TranspoRecord* ttRecord)
     ttRecord->age = buffer[i++];                                    //  Restore age to the TranspoRecord.
 
     return;
+  }
+
+/* Age zero denotes an unused slot. Generations run from 1 to 255. */
+unsigned int generationAge(unsigned char current, unsigned char stored)
+  {
+    if(stored == 0)
+      return 255;
+    if(current >= stored)
+      return current - stored;
+    return (255u - stored) + current;
+  }
+
+/* Scan only this bucket. An empty slot does not imply that subsequent slots are empty.
+   Return the actual record index separately; the node retains its bucket's first index. */
+bool probeTranspoRecord(unsigned int bucket, unsigned long long lock, TranspoRecord* record, unsigned int* index)
+  {
+    unsigned int i;
+    for(i = bucket; i < bucket + _TRANSPO_BUCKET_SIZE; i++)
+      {
+        if(fetchRecord(i, record) && record->lock == lock && record->type >= NODE_TYPE_PV && record->type <= NODE_TYPE_CUT && std::isfinite(record->score))
+          {
+            *index = i;
+            record->age = getGeneration();                          //  Refresh the matching record, not the other bucket entries.
+            serializeTranspoRecord(record, transpositionTableBuffer + 1 + i * _TRANSPO_RECORD_BYTE_SIZE);
+            return true;
+          }
+      }
+    return false;
+  }
+
+/* Discard an unusable record. Other records in this bucket remain reachable. */
+void invalidateTranspoRecord(unsigned int index)
+  {
+    memset(transpositionTableBuffer + 1 + index * _TRANSPO_RECORD_BYTE_SIZE, 0, _TRANSPO_RECORD_BYTE_SIZE);
+  }
+
+/* For the same position, prefer deeper results, exact results at equal depth, and stronger bounds of the same kind.
+   Do not attach a different move to a retained score. */
+static bool strongerTranspoRecord(const TranspoRecord* candidate, const TranspoRecord* old)
+  {
+    if(old->type < NODE_TYPE_PV || old->type > NODE_TYPE_CUT || !std::isfinite(old->score))
+      return true;
+    if(candidate->depth != old->depth)
+      return candidate->depth > old->depth;
+    if(candidate->type == NODE_TYPE_PV)
+      return true;
+    if(old->type == NODE_TYPE_PV)
+      return false;
+    if(candidate->type == NODE_TYPE_CUT && old->type == NODE_TYPE_CUT)
+      return candidate->score > old->score;
+    if(candidate->type == NODE_TYPE_ALL && old->type == NODE_TYPE_ALL)
+      return candidate->score < old->score;
+    return true;                                                    //  Different bound kinds at equal depth.
+  }
+
+/* Choose a slot NOW, after the descendants have been searched.
+   Prefer a matching lock, an unused slot, a stale record, then the weakest live record.
+   Within a class: shallower depth first, then non-exact records, then older generation. */
+void storeTranspoRecord(unsigned int bucket, TranspoRecord* candidate)
+  {
+    TranspoRecord old;
+    unsigned int i, empty, victim, age, victimAge;
+    unsigned char generation = getGeneration();
+    signed char victimDepth = 0;
+    bool victimExact = false;
+    bool stale, victimStale = false, exact;
+
+    if(generation == 0)                                             //  Zero is reserved for unused records.
+      {
+        incGeneration();
+        generation = getGeneration();
+      }
+    candidate->age = generation;
+    empty = victim = _TRANSPO_TABLE_SIZE;                           //  Sentinel: no slot chosen yet.
+    victimAge = 0;
+
+    for(i = bucket; i < bucket + _TRANSPO_BUCKET_SIZE; i++)
+      {
+        if(!fetchRecord(i, &old))
+          {
+            if(empty == _TRANSPO_TABLE_SIZE)
+              empty = i;
+            continue;                                               //  Still look for a matching lock later in the bucket.
+          }
+        if(old.lock == candidate->lock)
+          {
+            if(strongerTranspoRecord(candidate, &old))
+              serializeTranspoRecord(candidate, transpositionTableBuffer + 1 + i * _TRANSPO_RECORD_BYTE_SIZE);
+            else
+              {
+                old.age = generation;                               //  Keep stronger information, but refresh its age.
+                serializeTranspoRecord(&old, transpositionTableBuffer + 1 + i * _TRANSPO_RECORD_BYTE_SIZE);
+              }
+            return;
+          }
+        if(old.type < NODE_TYPE_PV || old.type > NODE_TYPE_CUT || !std::isfinite(old.score))
+          {
+            if(empty == _TRANSPO_TABLE_SIZE)
+              empty = i;                                            //  Invalid information is as disposable as an empty slot.
+            continue;
+          }
+        age = generationAge(generation, old.age);
+        stale = (age >= _TRANSPO_AGE_THRESHOLD);
+        exact = (old.type == NODE_TYPE_PV);
+        if(victim == _TRANSPO_TABLE_SIZE || (stale && !victimStale) ||
+           (stale == victimStale && (old.depth < victimDepth || (old.depth == victimDepth && ((!exact && victimExact) || (exact == victimExact && age > victimAge))))))
+          {
+            victim = i;
+            victimAge = age;
+            victimDepth = old.depth;
+            victimExact = exact;
+            victimStale = stale;
+          }
+      }
+    i = (empty != _TRANSPO_TABLE_SIZE) ? empty : victim;
+    serializeTranspoRecord(candidate, transpositionTableBuffer + 1 + i * _TRANSPO_RECORD_BYTE_SIZE);
   }
 
 #endif
